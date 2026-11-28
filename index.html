@@ -1716,7 +1716,8 @@
     (function () {
         if (new URLSearchParams(window.location.search).has('pix')) return;
 
-        const IA_MODELO = 'gemini-2.5-flash';
+        const IA_MODELOS = ['gemini-3.8-flash', 'gemini-3.5-flash', 'gemini-2.5-flash'];
+        const IA_MODELO_STORAGE = 'priscila_gemini_modelo';
         const IA_KEY_STORAGE = 'priscila_gemini_key';
         const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
         const $ = id => document.getElementById(id);
@@ -1733,8 +1734,8 @@
             const box = $('ia-msgs');
             const d = document.createElement('div');
             d.className = quem === 'user'
-                ? 'self-end max-w-[85%] bg-amber-500/15 border border-amber-500/30 text-amber-100 text-xs font-semibold px-3 py-2 rounded-2xl rounded-br-md leading-snug'
-                : 'self-start max-w-[85%] bg-zinc-900 border border-zinc-800 text-zinc-100 text-xs font-semibold px-3 py-2 rounded-2xl rounded-bl-md leading-snug';
+                ? 'self-end max-w-[85%] bg-amber-500/15 border border-amber-500/30 text-amber-100 text-xs font-semibold px-3 py-2 rounded-2xl rounded-br-md leading-snug whitespace-pre-line'
+                : 'self-start max-w-[85%] bg-zinc-900 border border-zinc-800 text-zinc-100 text-xs font-semibold px-3 py-2 rounded-2xl rounded-bl-md leading-snug whitespace-pre-line';
             d.textContent = texto;
             box.appendChild(d);
             box.scrollTop = box.scrollHeight;
@@ -1759,8 +1760,8 @@
             atualizarUI();
         }
 
-        function falar(texto, depois) {
-            addMsg('ia', texto);
+        function falar(texto, depois, detalhe) {
+            addMsg('ia', detalhe ? texto + '\n' + detalhe : texto);
             pararTudo();
             const meu = ++token;
             let feito = false;
@@ -1827,76 +1828,200 @@
             try { r.start(); } catch (e) { setStatus('Não consegui abrir o microfone.'); }
         }
 
+        const dataBR = s => s ? new Date(s.seconds * 1000).toLocaleDateString('pt-BR') : 'agora';
+        const diasDesde = s => s ? Math.floor((Date.now() - s.seconds * 1000) / 86400000) : null;
+        const din = v => 'R$' + (v || 0).toFixed(2);
+
+        function cicloMensal(ref) {
+            const y = ref.getFullYear(), m = ref.getMonth();
+            if (ref.getDate() >= 7) return { inicio: new Date(y, m, 7), fim: new Date(y, m + 1, 6, 23, 59, 59) };
+            return { inicio: new Date(y, m - 1, 7), fim: new Date(y, m, 6, 23, 59, 59) };
+        }
+
+        function somaPeriodo(tipo, ini, fim) {
+            let valor = 0, bandejas = 0;
+            historicoCompleto.forEach(h => {
+                if (h.tipo !== tipo || !h.data) return;
+                const t = h.data.seconds * 1000;
+                if (t >= ini.getTime() && t <= fim.getTime()) { valor += h.valor || 0; bandejas += h.qtd || 0; }
+            });
+            return { valor, bandejas };
+        }
+
+        function resumoEstoque() {
+            let totalMassa = 0, massasPossiveis = Infinity, temAlgum = false;
+            const linhas = Object.keys(receitaProporcao).map(key => {
+                const uso = receitaProporcao[key];
+                const ins = estoqueInsumos[key];
+                if (!ins) { massasPossiveis = 0; return `${nomesInsumos[key]}: não cadastrado no estoque (receita usa ${uso} por massa)`; }
+                temAlgum = true;
+                const atual = ins.estoqueAtual || 0;
+                const massas = Math.floor(atual / uso);
+                if (massas < massasPossiveis) massasPossiveis = massas;
+                const custo = (ins.custoPorUnidadeMedida || 0) * uso;
+                totalMassa += custo;
+                return `${nomesInsumos[key]}: estoque ${atual.toFixed(0)} ${ins.unidade} (${massas} massas) | usa ${uso}${ins.unidade} por massa | custo por massa ${din(custo)} | pacote ${ins.tamanhoPacote}${ins.unidade} a ${din(ins.precoPacote)}${atual < uso ? ' | PRECISA REPOR' : ''}`;
+            });
+            const cap = (!temAlgum || massasPossiveis === Infinity) ? 0 : massasPossiveis;
+            const custoBand = totalMassa / 4;
+            const lucroBand = PRECO_BANDEJA - custoBand;
+            const margem = PRECO_BANDEJA > 0 ? (lucroBand / PRECO_BANDEJA) * 100 : 0;
+            return `Custo de 1 massa: ${din(totalMassa)} | custo por bandeja: ${din(custoBand)} | lucro por bandeja: ${din(lucroBand)} | margem: ${margem.toFixed(0)}% | capacidade com o estoque atual: ${cap} massas (${cap * 4} bandejas)\n` + linhas.join('\n');
+        }
+
         function montarContexto() {
+            const agora = new Date();
             const movs = {};
             historicoCompleto.forEach(h => { (movs[h.clienteId] = movs[h.clienteId] || []).push(h); });
-            const d = s => s ? new Date(s.seconds * 1000).toLocaleDateString('pt-BR') : 'agora';
+
             const totalReceber = clientes.reduce((a, c) => a + (c.saldo || 0), 0);
-            const linhas = clientes.map(c => {
-                const m = (movs[c.id] || []).slice(0, 6).map(h => h.tipo === 'venda'
-                    ? `${d(h.data)} venda ${h.qtd} band R$${(h.valor || 0).toFixed(2)}${h.pagoNaHora ? ' (paga na hora)' : ' (pendura)'}`
-                    : `${d(h.data)} pagamento R$${(h.valor || 0).toFixed(2)}`).join('; ');
-                return `id=${c.id} | ${c.nome} | saldo R$${(c.saldo || 0).toFixed(2)} | última compra: ${c.ultimaCompra ? d(c.ultimaCompra) : 'nunca'} | total comprado R$${(c.totalComprado || 0).toFixed(2)} | últimos movimentos: ${m || 'nenhum'}`;
+            const comSaldo = clientes.filter(c => (c.saldo || 0) > 0).length;
+
+            const linhasClientes = clientes.map(c => {
+                const m = (movs[c.id] || []).slice(0, 10).map(h => h.tipo === 'venda'
+                    ? `${dataBR(h.data)} venda ${h.qtd} band ${din(h.valor)}${h.pagoNaHora ? ' (paga na hora)' : ' (pendura)'}`
+                    : `${dataBR(h.data)} pagamento ${din(h.valor)}`).join('; ');
+                const dias = diasDesde(c.ultimaCompra);
+                return `id=${c.id} | ${c.nome} | WhatsApp: ${c.tel ? 'cadastrado' : 'não cadastrado'} | saldo ${din(c.saldo)} | última compra: ${c.ultimaCompra ? dataBR(c.ultimaCompra) + ' (há ' + dias + ' dias)' : 'nunca'} | total comprado ${din(c.totalComprado)} | últimos movimentos: ${m || 'nenhum'}`;
             });
-            return `Total a receber de todos os clientes: R$${totalReceber.toFixed(2)}\n` + linhas.join('\n');
+
+            const atrasados = clientes.filter(c => (c.saldo || 0) > 0 && c.ultimaCompra && diasDesde(c.ultimaCompra) >= 45)
+                .map(c => `${c.nome} (saldo ${din(c.saldo)}, última compra há ${diasDesde(c.ultimaCompra)} dias)`);
+            const topClientes = [...clientes].filter(c => (c.totalComprado || 0) > 0)
+                .sort((a, b) => (b.totalComprado || 0) - (a.totalComprado || 0)).slice(0, 5)
+                .map((c, i) => `${i + 1}º ${c.nome} (${din(c.totalComprado)})`);
+            const maisTempoSemPedir = [...clientes].filter(c => c.ultimaCompra)
+                .sort((a, b) => a.ultimaCompra.seconds - b.ultimaCompra.seconds).slice(0, 8)
+                .map(c => `${c.nome} (há ${diasDesde(c.ultimaCompra)} dias)`);
+
+            const ini0 = new Date(agora.getFullYear(), agora.getMonth(), agora.getDate(), 0, 0, 0);
+            const ini7 = new Date(agora.getTime() - 7 * 86400000);
+            const vHoje = somaPeriodo('venda', ini0, agora);
+            const v7 = somaPeriodo('venda', ini7, agora);
+            const ciclo = cicloMensal(agora);
+            const vCiclo = somaPeriodo('venda', ciclo.inicio, ciclo.fim);
+            const pCiclo = somaPeriodo('pagamento', ciclo.inicio, ciclo.fim);
+            const percMeta = metaMensal > 0 ? Math.round((vCiclo.valor / metaMensal) * 100) : 0;
+            const anoIni = new Date(agora.getFullYear(), 0, 1), anoFim = new Date(agora.getFullYear(), 11, 31, 23, 59, 59);
+            const vAno = somaPeriodo('venda', anoIni, anoFim);
+
+            const meses = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
+            const ciclosAno = [];
+            for (let m = 0; m < 12; m++) {
+                const ini = new Date(agora.getFullYear(), m, 7);
+                const fim = new Date(agora.getFullYear(), m + 1, 6, 23, 59, 59);
+                if (ini > agora) break;
+                const s = somaPeriodo('venda', ini, fim);
+                ciclosAno.push(`${meses[m]}/${agora.getFullYear()} (dia 7 a dia 6): ${din(s.valor)} em ${s.bandejas} bandejas`);
+            }
+
+            const ultPag = historicoCompleto.filter(h => h.tipo === 'pagamento')
+                .sort((a, b) => (b.data ? b.data.seconds : 0) - (a.data ? a.data.seconds : 0)).slice(0, 15)
+                .map(p => `${dataBR(p.data)} ${p.clienteNome} ${din(p.valor)}`);
+
+            return `## RESUMO GERAL
+Total a receber de todos os clientes: ${din(totalReceber)} (${comSaldo} clientes com saldo, ${clientes.length} cadastrados)
+Clientes com 45+ dias sem pagar e com saldo: ${atrasados.length ? atrasados.join('; ') : 'nenhum'}
+Top 5 clientes por total comprado: ${topClientes.join('; ') || 'nenhum'}
+Clientes há mais tempo sem pedir: ${maisTempoSemPedir.join('; ') || 'nenhum'}
+
+## VENDAS E FATURAMENTO
+Vendido hoje: ${din(vHoje.valor)} (${vHoje.bandejas} bandejas)
+Vendido nos últimos 7 dias: ${din(v7.valor)} (${v7.bandejas} bandejas)
+Ciclo mensal atual (${ciclo.inicio.toLocaleDateString('pt-BR')} a ${ciclo.fim.toLocaleDateString('pt-BR')}): vendido ${din(vCiclo.valor)} em ${vCiclo.bandejas} bandejas; recebido em pagamentos ${din(pCiclo.valor)}
+Meta do ciclo: ${din(metaMensal)} (atingido ${percMeta}%, faltam ${din(Math.max(0, metaMensal - vCiclo.valor))})
+Faturamento do ano ${agora.getFullYear()}: ${din(vAno.valor)} em ${vAno.bandejas} bandejas
+Ciclos do ano: ${ciclosAno.join(' | ')}
+Últimos pagamentos recebidos: ${ultPag.join('; ') || 'nenhum'}
+
+## PRODUÇÃO E ESTOQUE
+Bandejas prontas na bancada hoje (saldo do dia): ${controleProducaoDia.saldoBandejas}
+${resumoEstoque()}
+
+## CLIENTES (lista completa)
+${linhasClientes.join('\n')}`;
         }
 
         function montarSistema() {
-            return `Você é o assistente de voz do app "Priscila Esfihas" (controle de esfihas vendidas fiado). Responda SEMPRE com JSON puro, sem markdown.
-Preço: R$ 25,00 por bandeja (5 esfihas). Hoje é ${new Date().toLocaleDateString('pt-BR')}.
+            return `Você é a assistente especializada do app "Priscila Esfihas", usado pela Priscila para controlar clientes fiados de esfihas, estoque de insumos e faturamento. Responda SEMPRE com JSON puro, sem markdown.
+Negócio: preço R$ 25,00 por bandeja (5 esfihas); 1 massa = 4 bandejas = 20 esfihas; clientes costumam pagar no 5º dia útil; o ciclo mensal de faturamento vai do dia 7 ao dia 6 do mês seguinte. Agora: ${new Date().toLocaleString('pt-BR')}.
 
 Formato da resposta:
 {"fala":"texto curto para ser falado","acao":null,"cancelar":false,"aguardarResposta":false}
 Quando for uma ação, "acao" é {"tipo":"venda_pendura"|"venda_avista"|"pagamento","clienteId":"id exato da lista","qtd":inteiro,"valor":número}. Use "qtd" só em venda e "valor" só em pagamento.
 
 Regras:
-- Perguntas (saldo, última compra, histórico, totais): responda em "fala" usando somente os dados abaixo, em frase curta e natural, dizendo valores como "25 reais". acao=null.
-- Lançar pendura/fiado = venda_pendura. "Pago na hora"/"à vista" = venda_avista. Baixa/pagamento/recebi = pagamento. Se não disserem a quantidade de bandejas em uma venda, pergunte.
-- Identifique o cliente pelo nome aproximado (a voz pode errar a grafia). Se mais de um servir ou nenhum servir, acao=null, pergunte qual e use aguardarResposta=true. Se faltar quantidade ou valor, pergunte com aguardarResposta=true.
+- CONSULTAS: você enxerga os dados abaixo (clientes, vendas, pagamentos, estoque, custos, faturamento, meta, produção). Responda qualquer pergunta sobre eles com acao=null. Some e compare com cuidado. Se a informação não estiver nos dados (por exemplo, movimentos de um cliente além dos últimos 10), diga que não tem esse dado. Nunca invente números.
+- Respostas faladas: curtas (1 a 3 frases), naturais, valores como "25 reais". Rankings e listas: no máximo 5 itens.
+- Você pode dar sugestões simples baseadas nos dados (o que repor, quem cobrar, como está a meta), sem inventar.
+- EXECUTAR você só sabe: venda_pendura (lançar fiado), venda_avista (venda paga na hora) e pagamento (baixa). Para qualquer outra ação (cadastrar ou editar cliente, estornar, lançar compra de insumos, mudar meta, enviar WhatsApp), diga que isso ainda não faz por voz e indique a tela do app (Clientes, Vender, Estoque ou Gestão).
+- Identifique o cliente pelo nome aproximado (a voz pode errar a grafia). Se mais de um servir ou nenhum servir, acao=null, pergunte qual e use aguardarResposta=true. Se faltar quantidade de bandejas ou valor, pergunte com aguardarResposta=true.
 - "Quitar tudo" ou "pagou tudo" = pagamento com valor igual ao saldo do cliente.
 - Para ações, deixe "fala" vazia: o app monta a pergunta de confirmação. Nunca diga que já lançou algo.
 - Se houver AÇÃO PENDENTE e o usuário corrigir (outro valor, quantidade, tipo ou cliente), devolva a ação corrigida COMPLETA. Se ele desistir, cancelar=true e acao=null.
-- Fora do assunto: diga que só ajuda com clientes, saldos e lançamentos.
+- Fora do assunto do app: diga com simpatia que só ajuda com o Priscila Esfihas.
 
 AÇÃO PENDENTE: ${pendente ? JSON.stringify(pendente) : 'nenhuma'}
 
-DADOS DOS CLIENTES:
+DADOS DO APP:
 ${montarContexto()}`;
+        }
+
+        function ordemModelos() {
+            const salvo = localStorage.getItem(IA_MODELO_STORAGE);
+            return [salvo, ...IA_MODELOS].filter((m, i, a) => m && a.indexOf(m) === i);
         }
 
         async function perguntarGemini(texto) {
             setStatus('🧠 Pensando...');
             conversa.push({ role: 'user', parts: [{ text: texto }] });
             const meu = token;
+            let ultimoErro = '';
             try {
-                const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${IA_MODELO}:generateContent`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': chave },
-                    body: JSON.stringify({
-                        systemInstruction: { parts: [{ text: montarSistema() }] },
-                        contents: conversa.slice(-8),
-                        generationConfig: { temperature: 0.1, responseMimeType: 'application/json', thinkingConfig: { thinkingBudget: 0 } }
-                    })
-                });
-                if (!resp.ok) {
-                    conversa.pop();
-                    if (!aberto) return;
-                    if (resp.status === 400 || resp.status === 403) return falar('A chave do Gemini parece inválida. Toque no botão da chave para trocar.');
-                    if (resp.status === 429) return falar('O limite de uso do Gemini foi atingido. Tente de novo em instantes.');
-                    return falar('Não consegui falar com a IA agora. Tente novamente.');
+                const sistema = montarSistema();
+                for (const modelo of ordemModelos()) {
+                    const cfg = { temperature: 0.1, responseMimeType: 'application/json' };
+                    cfg.thinkingConfig = modelo.startsWith('gemini-3') ? { thinkingLevel: 'low' } : { thinkingBudget: 0 };
+                    const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelo}:generateContent`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': chave },
+                        body: JSON.stringify({
+                            systemInstruction: { parts: [{ text: sistema }] },
+                            contents: conversa.slice(-8),
+                            generationConfig: cfg
+                        })
+                    });
+                    if (!resp.ok) {
+                        let msg = '';
+                        try { const j = await resp.json(); msg = (j.error && j.error.message) || ''; } catch (e) {}
+                        ultimoErro = `Erro ${resp.status} (${modelo}): ${msg}`.slice(0, 240);
+                        console.error(ultimoErro);
+                        const chaveRuim = [400, 401, 403].includes(resp.status) && /api key|api_key|permission|denied/i.test(msg);
+                        if (chaveRuim) {
+                            conversa.pop();
+                            if (aberto) falar('A chave do Gemini foi recusada. Veja o erro na tela ou toque no botão da chave.', null, ultimoErro);
+                            return;
+                        }
+                        if ([400, 404, 429, 500, 503].includes(resp.status)) continue;
+                        break;
+                    }
+                    const data = await resp.json();
+                    let txt = ((data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts) || []).map(p => p.text || '').join('').trim();
+                    txt = txt.replace(/^```json/i, '').replace(/^```/, '').replace(/```$/, '').trim();
+                    let r;
+                    try { r = JSON.parse(txt); } catch (e) { r = { fala: txt, acao: null }; }
+                    localStorage.setItem(IA_MODELO_STORAGE, modelo);
+                    conversa.push({ role: 'model', parts: [{ text: JSON.stringify(r) }] });
+                    if (!aberto || meu !== token) return;
+                    tratar(r);
+                    return;
                 }
-                const data = await resp.json();
-                let txt = ((data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts) || []).map(p => p.text || '').join('').trim();
-                txt = txt.replace(/^```json/i, '').replace(/^```/, '').replace(/```$/, '').trim();
-                let r;
-                try { r = JSON.parse(txt); } catch (e) { r = { fala: txt, acao: null }; }
-                conversa.push({ role: 'model', parts: [{ text: JSON.stringify(r) }] });
-                if (!aberto || meu !== token) return;
-                tratar(r);
+                conversa.pop();
+                if (aberto) falar('Não consegui falar com a IA agora. Veja o erro na tela.', null, ultimoErro || 'Sem detalhes do erro.');
             } catch (e) {
                 console.error('Erro IA:', e);
                 conversa.pop();
-                if (aberto) falar('Sem conexão com a IA. Confira a internet e tente de novo.');
+                if (aberto) falar('Sem conexão com a IA. Confira a internet e tente de novo.', null, String(e && e.message || e));
             }
         }
 
@@ -2076,7 +2201,7 @@ ${montarContexto()}`;
             $('ia-msgs').innerHTML = '';
             atualizarUI();
             $('ia-overlay').classList.remove('hidden');
-            addMsg('ia', 'Oi! Pergunte saldos e datas, ou peça para lançar pendura e dar baixa. Eu sempre confirmo antes de gravar.');
+            addMsg('ia', 'Oi! Pergunte sobre clientes, saldos, vendas, faturamento e estoque, ou peça para lançar pendura e dar baixa. Eu sempre confirmo antes de gravar.');
             ouvir();
         }
 
