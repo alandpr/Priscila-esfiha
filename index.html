@@ -1716,8 +1716,9 @@
     (function () {
         if (new URLSearchParams(window.location.search).has('pix')) return;
 
-        const IA_MODELOS = ['gemini-3.8-flash', 'gemini-3.5-flash', 'gemini-2.5-flash'];
-        const IA_MODELO_STORAGE = 'priscila_gemini_modelo';
+        const IA_MODELOS = ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-2.5-flash'];
+        const IA_MODELO_STORAGE = 'priscila_gemini_modelo2';
+        const IA_TIMEOUT_MS = 10000;
         const IA_KEY_STORAGE = 'priscila_gemini_key';
         const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
         const $ = id => document.getElementById(id);
@@ -1793,19 +1794,24 @@
             if (!SR) { setStatus('Voz não suportada neste navegador. Use o campo de texto.'); return; }
             pararTudo();
             const meu = token;
-            let final = '', interim = '', erro = false;
+            let final = '', interim = '', erro = false, alts = [];
             const r = new SR();
             rec = r;
             r.lang = 'pt-BR';
             r.interimResults = true;
             r.continuous = false;
-            r.maxAlternatives = 1;
+            r.maxAlternatives = 5;
             r.onstart = () => { ouvindo = true; setStatus('🎙️ Ouvindo...'); atualizarUI(); };
             r.onresult = e => {
                 interim = '';
                 for (let i = e.resultIndex; i < e.results.length; i++) {
-                    const t = e.results[i][0].transcript;
-                    if (e.results[i].isFinal) final += t + ' '; else interim += t;
+                    const res = e.results[i];
+                    const t = res[0].transcript;
+                    if (res.isFinal) {
+                        final += t + ' ';
+                        alts = [];
+                        for (let k = 0; k < res.length; k++) alts.push(res[k].transcript.trim());
+                    } else interim += t;
                 }
                 setStatus('🎙️ ' + (final + interim).trim());
             };
@@ -1822,7 +1828,7 @@
                 rec = null;
                 atualizarUI();
                 const t = (final.trim() || interim.trim());
-                if (t) processar(t);
+                if (t) processar(t, alts);
                 else if (!erro) setStatus('Toque no 🎙️ para falar.');
             };
             try { r.start(); } catch (e) { setStatus('Não consegui abrir o microfone.'); }
@@ -1869,7 +1875,7 @@
             return `Custo de 1 massa: ${din(totalMassa)} | custo por bandeja: ${din(custoBand)} | lucro por bandeja: ${din(lucroBand)} | margem: ${margem.toFixed(0)}% | capacidade com o estoque atual: ${cap} massas (${cap * 4} bandejas)\n` + linhas.join('\n');
         }
 
-        function montarContexto() {
+        function montarContexto(citados) {
             const agora = new Date();
             const movs = {};
             historicoCompleto.forEach(h => { (movs[h.clienteId] = movs[h.clienteId] || []).push(h); });
@@ -1878,7 +1884,7 @@
             const comSaldo = clientes.filter(c => (c.saldo || 0) > 0).length;
 
             const linhasClientes = clientes.map(c => {
-                const m = (movs[c.id] || []).slice(0, 10).map(h => h.tipo === 'venda'
+                const m = (movs[c.id] || []).slice(0, citados && citados.has(c.id) ? 10 : 2).map(h => h.tipo === 'venda'
                     ? `${dataBR(h.data)} venda ${h.qtd} band ${din(h.valor)}${h.pagoNaHora ? ' (paga na hora)' : ' (pendura)'}`
                     : `${dataBR(h.data)} pagamento ${din(h.valor)}`).join('; ');
                 const dias = diasDesde(c.ultimaCompra);
@@ -1942,7 +1948,7 @@ ${resumoEstoque()}
 ${linhasClientes.join('\n')}`;
         }
 
-        function montarSistema() {
+        function montarSistema(citados) {
             return `Você é a assistente especializada do app "Priscila Esfihas", usado pela Priscila para controlar clientes fiados de esfihas, estoque de insumos e faturamento. Responda SEMPRE com JSON puro, sem markdown.
 Negócio: preço R$ 25,00 por bandeja (5 esfihas); 1 massa = 4 bandejas = 20 esfihas; clientes costumam pagar no 5º dia útil; o ciclo mensal de faturamento vai do dia 7 ao dia 6 do mês seguinte. Agora: ${new Date().toLocaleString('pt-BR')}.
 
@@ -1951,7 +1957,7 @@ Formato da resposta:
 Quando for uma ação, "acao" é {"tipo":"venda_pendura"|"venda_avista"|"pagamento","clienteId":"id exato da lista","qtd":inteiro,"valor":número}. Use "qtd" só em venda e "valor" só em pagamento.
 
 Regras:
-- CONSULTAS: você enxerga os dados abaixo (clientes, vendas, pagamentos, estoque, custos, faturamento, meta, produção). Responda qualquer pergunta sobre eles com acao=null. Some e compare com cuidado. Se a informação não estiver nos dados (por exemplo, movimentos de um cliente além dos últimos 10), diga que não tem esse dado. Nunca invente números.
+- CONSULTAS: você enxerga os dados abaixo (clientes, vendas, pagamentos, estoque, custos, faturamento, meta, produção). Responda qualquer pergunta sobre eles com acao=null. Some e compare com cuidado. Se a informação não estiver nos dados (por exemplo, o histórico detalhado de um cliente que não foi citado na pergunta: dele só há os 2 últimos movimentos, então peça para citar o nome do cliente), diga que não tem esse dado. Nunca invente números.
 - Respostas faladas: curtas (1 a 3 frases), naturais, valores como "25 reais". Rankings e listas: no máximo 5 itens.
 - Você pode dar sugestões simples baseadas nos dados (o que repor, quem cobrar, como está a meta), sem inventar.
 - EXECUTAR você só sabe: venda_pendura (lançar fiado), venda_avista (venda paga na hora) e pagamento (baixa). Para qualquer outra ação (cadastrar ou editar cliente, estornar, lançar compra de insumos, mudar meta, enviar WhatsApp), diga que isso ainda não faz por voz e indique a tela do app (Clientes, Vender, Estoque ou Gestão).
@@ -1964,7 +1970,106 @@ Regras:
 AÇÃO PENDENTE: ${pendente ? JSON.stringify(pendente) : 'nenhuma'}
 
 DADOS DO APP:
-${montarContexto()}`;
+${montarContexto(citados)}`;
+        }
+
+        // ---------- Busca de cliente por som (tolera erro de reconhecimento de voz) ----------
+        const fon = s => norm(s).replace(/ph/g, 'f').replace(/w/g, 'v').replace(/y/g, 'i').replace(/k/g, 'c')
+            .replace(/c([ei])/g, 's$1').replace(/h/g, '').replace(/z/g, 's').replace(/(.)\1+/g, '$1');
+
+        function lev(a, b) {
+            const m = a.length, n = b.length;
+            if (!m) return n;
+            if (!n) return m;
+            let prev = Array.from({ length: n + 1 }, (_, j) => j);
+            for (let i = 1; i <= m; i++) {
+                const cur = [i];
+                for (let j = 1; j <= n; j++) {
+                    cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+                }
+                prev = cur;
+            }
+            return prev[n];
+        }
+        const sim = (a, b) => 1 - lev(a, b) / Math.max(a.length, b.length);
+
+        const PARTICULAS = new Set(['de', 'da', 'do', 'das', 'dos']);
+        const PALAVRAS_COMUNS = new Set(['quanto', 'quanta', 'esta', 'estao', 'devendo', 'deve', 'devem', 'quando', 'pegou', 'pegar',
+            'ultima', 'ultimo', 'vez', 'compra', 'comprou', 'compras', 'saldo', 'qual', 'quem', 'tem', 'tenho', 'receber', 'total',
+            'pediu', 'pedido', 'dia', 'data', 'fiado', 'conta', 'aberto', 'hoje', 'meu', 'minha', 'cliente', 'clientes', 'favor',
+            'por', 'para', 'pra', 'que', 'foi', 'era', 'com', 'sem', 'mais', 'menos', 'ele', 'ela', 'pendura', 'todos', 'todas']);
+
+        function pontuarClientes(textos, limiar) {
+            const falas = textos.filter(Boolean).map(t => norm(t).split(' ')
+                .filter(w => w.length >= 3 && !PALAVRAS_COMUNS.has(w)).map(fon).filter(w => w.length >= 3));
+            const res = clientes.map(c => {
+                const toks = fon(c.nome).split(' ').filter(t => t.length >= 3 && !PARTICULAS.has(t));
+                let melhor = { score: 0 };
+                falas.forEach(palavras => {
+                    let casados = 0, maxSim = 0;
+                    toks.forEach(t => {
+                        let b = 0;
+                        palavras.forEach(w => { if (Math.abs(w.length - t.length) <= 3) b = Math.max(b, sim(w, t)); });
+                        if (b >= limiar) { casados++; maxSim = Math.max(maxSim, b); }
+                    });
+                    const score = casados ? maxSim + 0.3 * (casados - 1) : 0;
+                    if (score > melhor.score) melhor = { score };
+                });
+                return { c, score: melhor.score };
+            });
+            return res.filter(r => r.score > 0).sort((a, b) => b.score - a.score);
+        }
+
+        function clienteLocal(textos) {
+            const r = pontuarClientes(textos, 0.78);
+            if (!r.length) return null;
+            if (r.length > 1 && r[1].score > r[0].score - 0.15) return null;
+            return r[0].c;
+        }
+
+        function marcarUltimaMsg(txt) {
+            const ultimo = $('ia-msgs').lastElementChild;
+            if (!ultimo) return;
+            const t = document.createElement('div');
+            t.className = 'text-[9px] text-zinc-500 mt-1';
+            t.textContent = txt;
+            ultimo.appendChild(t);
+        }
+
+        // ---------- Respostas instantâneas (sem IA) ----------
+        function tentarLocal(texto, alts) {
+            const n = norm(texto);
+            if (/\b(lanc|baix|pagou|paga|pagar|registr|quit|estorn|cadastr|anot|colo|adicion|vend|bandeja)/.test(n)) return false;
+            const textos = [texto, ...alts];
+            const querSaldo = /\b(deve|devendo|devem|saldo|fiado|aberto|pendura)/.test(n);
+            const querUltima = /\b(ultim|pegou|comprou|pediu|quando)/.test(n);
+            const depois = pendente ? ouvir : null;
+            const c = clienteLocal(textos);
+            let msg = null;
+
+            if (c) {
+                const nome = tc(c.nome);
+                if (querSaldo && !querUltima) {
+                    const s = c.saldo || 0;
+                    msg = s > 0.009 ? `${nome} deve ${fmt(s)}.` : `${nome} não deve nada.`;
+                } else if (querUltima && !querSaldo) {
+                    if (!c.ultimaCompra) msg = `${nome} ainda não tem pedidos registrados.`;
+                    else {
+                        const dias = diasDesde(c.ultimaCompra);
+                        const dt = new Date(c.ultimaCompra.seconds * 1000).toLocaleDateString('pt-BR', { day: 'numeric', month: 'long' });
+                        msg = dias === 0 ? `A última compra de ${nome} foi hoje.` : `A última compra de ${nome} foi em ${dt}, há ${dias} dia${dias > 1 ? 's' : ''}.`;
+                    }
+                }
+            } else if (pontuarClientes(textos, 0.78).length === 0 && /receber|total/.test(n) && (querSaldo || /quanto/.test(n)) && !querUltima) {
+                const total = clientes.reduce((a, x) => a + (x.saldo || 0), 0);
+                const qtd = clientes.filter(x => (x.saldo || 0) > 0).length;
+                msg = `Você tem ${fmt(total)} a receber, de ${qtd} cliente${qtd === 1 ? '' : 's'}.`;
+            }
+
+            if (!msg) return false;
+            falar(msg, depois);
+            marcarUltimaMsg('⚡ resposta instantânea');
+            return true;
         }
 
         function ordemModelos() {
@@ -1972,25 +2077,48 @@ ${montarContexto()}`;
             return [salvo, ...IA_MODELOS].filter((m, i, a) => m && a.indexOf(m) === i);
         }
 
-        async function perguntarGemini(texto) {
+        async function perguntarGemini(texto, alts) {
+            const t0 = performance.now();
             setStatus('🧠 Pensando...');
-            conversa.push({ role: 'user', parts: [{ text: texto }] });
+            const extras = (alts || []).filter((a, i, arr) => a && a.toLowerCase() !== texto.toLowerCase() && arr.indexOf(a) === i);
+            const textoModelo = extras.length ? `${texto}\n(O reconhecimento de voz também considerou: ${extras.join(' | ')})` : texto;
+            conversa.push({ role: 'user', parts: [{ text: textoModelo }] });
             const meu = token;
             let ultimoErro = '';
             try {
-                const sistema = montarSistema();
+                const citados = new Set(pontuarClientes([texto, ...(alts || [])], 0.6).slice(0, 3).map(r => r.c.id));
+                if (pendente) citados.add(pendente.clienteId);
+                const sistema = montarSistema(citados);
+
                 for (const modelo of ordemModelos()) {
                     const cfg = { temperature: 0.1, responseMimeType: 'application/json' };
-                    cfg.thinkingConfig = modelo.startsWith('gemini-3') ? { thinkingLevel: 'low' } : { thinkingBudget: 0 };
-                    const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelo}:generateContent`, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': chave },
-                        body: JSON.stringify({
-                            systemInstruction: { parts: [{ text: sistema }] },
-                            contents: conversa.slice(-8),
-                            generationConfig: cfg
-                        })
-                    });
+                    cfg.thinkingConfig = modelo.startsWith('gemini-3') ? { thinkingLevel: 'minimal' } : { thinkingBudget: 0 };
+                    const ctl = new AbortController();
+                    const timer = setTimeout(() => ctl.abort(), IA_TIMEOUT_MS);
+                    let resp;
+                    try {
+                        resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelo}:generateContent`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json', 'x-goog-api-key': chave },
+                            signal: ctl.signal,
+                            body: JSON.stringify({
+                                systemInstruction: { parts: [{ text: sistema }] },
+                                contents: conversa.slice(-8),
+                                generationConfig: cfg
+                            })
+                        });
+                    } catch (e) {
+                        clearTimeout(timer);
+                        if (e && e.name === 'AbortError') {
+                            ultimoErro = `Tempo esgotado (${modelo})`;
+                            console.error(ultimoErro);
+                            setStatus('🧠 Tentando outro modelo...');
+                            continue;
+                        }
+                        throw e;
+                    }
+                    clearTimeout(timer);
+
                     if (!resp.ok) {
                         let msg = '';
                         try { const j = await resp.json(); msg = (j.error && j.error.message) || ''; } catch (e) {}
@@ -2002,7 +2130,7 @@ ${montarContexto()}`;
                             if (aberto) falar('A chave do Gemini foi recusada. Veja o erro na tela ou toque no botão da chave.', null, ultimoErro);
                             return;
                         }
-                        if ([400, 404, 429, 500, 503].includes(resp.status)) continue;
+                        if ([400, 404, 429, 500, 503].includes(resp.status)) { setStatus('🧠 Tentando outro modelo...'); continue; }
                         break;
                     }
                     const data = await resp.json();
@@ -2014,6 +2142,8 @@ ${montarContexto()}`;
                     conversa.push({ role: 'model', parts: [{ text: JSON.stringify(r) }] });
                     if (!aberto || meu !== token) return;
                     tratar(r);
+                    const seg = ((performance.now() - t0) / 1000).toFixed(1).replace('.', ',');
+                    marcarUltimaMsg(`${seg}s · ${modelo}`);
                     return;
                 }
                 conversa.pop();
@@ -2170,7 +2300,7 @@ ${montarContexto()}`;
             falar('Tudo bem, cancelei. Nada foi lançado.');
         }
 
-        async function processar(texto) {
+        async function processar(texto, alts) {
             addMsg('user', texto);
             if (pendente) {
                 const n = norm(texto);
@@ -2180,7 +2310,8 @@ ${montarContexto()}`;
                 if (!/\d/.test(n) && pal.length <= 4 && sim.includes(pal[0]) && !pal.includes('mas') && !pal.includes('nao')) return executar();
                 if (nao.includes(n)) return cancelarPendente();
             }
-            await perguntarGemini(texto);
+            if (tentarLocal(texto, alts || [])) return;
+            await perguntarGemini(texto, alts || []);
         }
 
         function pedirChave() {
