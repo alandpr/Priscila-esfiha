@@ -186,6 +186,39 @@
             from { opacity: 0; transform: translateY(-16px) scale(0.95); }
             to { opacity: 1; transform: translateY(0) scale(1); }
         }
+    
+        /* ===== ASSISTENTE IA (VOZ) ===== */
+        #ia-fab {
+            position: fixed;
+            right: 16px;
+            bottom: 88px;
+            z-index: 1500;
+            width: 56px;
+            height: 56px;
+            border-radius: 50%;
+            background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%);
+            color: #09090b;
+            font-size: 26px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            border: none;
+            cursor: pointer;
+            box-shadow: 0 10px 24px -4px rgba(245, 158, 11, 0.5);
+            transition: transform 0.18s ease;
+        }
+        #ia-fab:active { transform: scale(0.93); }
+        .ia-mic-on {
+            background: #f43f5e !important;
+            color: #ffffff !important;
+            border-color: #f43f5e !important;
+            animation: iaPulse 1.2s infinite;
+        }
+        @keyframes iaPulse {
+            0% { box-shadow: 0 0 0 0 rgba(244, 63, 94, 0.55); }
+            70% { box-shadow: 0 0 0 14px rgba(244, 63, 94, 0); }
+            100% { box-shadow: 0 0 0 0 rgba(244, 63, 94, 0); }
+        }
     </style>
 </head>
 <body class="max-w-lg mx-auto px-3.5 pt-2">
@@ -497,6 +530,39 @@
                 </button>
             </div>
         </nav>
+    </div>
+
+        <!-- ASSISTENTE IA (VOZ) -->
+    <button id="ia-fab" type="button" aria-label="Assistente IA">🤖</button>
+
+    <div id="ia-overlay" class="hidden fixed inset-0 z-[3000] flex items-end bg-black/70 backdrop-blur-sm">
+        <div class="w-full max-w-lg mx-auto bg-zinc-950 border border-zinc-800 rounded-t-3xl flex flex-col" style="height: 78vh;">
+            <div class="flex items-center justify-between px-4 pt-4 pb-3 border-b border-zinc-800">
+                <div>
+                    <div class="text-amber-400 font-black uppercase text-sm tracking-wide">🤖 Assistente IA</div>
+                    <div class="text-[10px] text-zinc-500 font-semibold mt-0.5">Eu sempre confirmo antes de lançar</div>
+                </div>
+                <div class="flex gap-2">
+                    <button id="ia-btn-chave" type="button" class="bg-zinc-900 border border-zinc-800 text-zinc-300 text-xs w-9 h-9 rounded-xl active:scale-95" title="Trocar chave do Gemini">🔑</button>
+                    <button id="ia-btn-fechar" type="button" class="bg-zinc-900 border border-zinc-800 text-zinc-300 font-bold text-xs w-9 h-9 rounded-xl active:scale-95">✕</button>
+                </div>
+            </div>
+
+            <div id="ia-msgs" class="flex-1 overflow-y-auto no-scrollbar px-4 py-3 flex flex-col gap-2"></div>
+
+            <div id="ia-confirm-bar" class="hidden grid grid-cols-2 gap-2.5 px-4 pb-2">
+                <button id="ia-btn-cancelar" type="button" class="btn-secondary py-2.5">✖ Cancelar</button>
+                <button id="ia-btn-confirmar" type="button" class="btn-primary py-2.5">✅ Confirmar</button>
+            </div>
+
+            <div id="ia-status" class="text-center text-[11px] font-bold text-zinc-400 px-4 pb-2 min-h-[18px]"></div>
+
+            <div class="flex items-center gap-2 px-4 pb-4">
+                <button id="ia-mic" type="button" class="w-12 h-12 flex-shrink-0 rounded-full bg-amber-500 text-zinc-950 text-xl flex items-center justify-center active:scale-95">🎙️</button>
+                <input type="text" id="ia-texto" placeholder="Ou digite aqui..." autocomplete="off" style="padding: 11px 14px; font-size: 13px;">
+                <button id="ia-enviar" type="button" class="w-12 h-12 flex-shrink-0 rounded-full bg-zinc-800 border border-zinc-700 text-amber-400 font-black text-lg flex items-center justify-center active:scale-95">➤</button>
+            </div>
+        </div>
     </div>
 
     <!-- MODAL EXTRATO ANUAL -->
@@ -1645,5 +1711,405 @@
             init();
         }
     </script>
+    <!-- ASSISTENTE IA (VOZ) - SCRIPT -->
+    <script>
+    (function () {
+        if (new URLSearchParams(window.location.search).has('pix')) return;
+
+        const IA_MODELO = 'gemini-2.5-flash';
+        const IA_KEY_STORAGE = 'priscila_gemini_key';
+        const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+        const $ = id => document.getElementById(id);
+
+        let chave = localStorage.getItem(IA_KEY_STORAGE) || '';
+        let aberto = false, ouvindo = false, executando = false;
+        let pendente = null, conversa = [], rec = null, token = 0, timerFala = null;
+
+        const fmt = v => 'R$ ' + Number(v).toFixed(2).replace('.', ',');
+        const tc = s => String(s || '').toLowerCase().replace(/(^|\s)\S/g, m => m.toUpperCase());
+        const norm = s => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+
+        function addMsg(quem, texto) {
+            const box = $('ia-msgs');
+            const d = document.createElement('div');
+            d.className = quem === 'user'
+                ? 'self-end max-w-[85%] bg-amber-500/15 border border-amber-500/30 text-amber-100 text-xs font-semibold px-3 py-2 rounded-2xl rounded-br-md leading-snug'
+                : 'self-start max-w-[85%] bg-zinc-900 border border-zinc-800 text-zinc-100 text-xs font-semibold px-3 py-2 rounded-2xl rounded-bl-md leading-snug';
+            d.textContent = texto;
+            box.appendChild(d);
+            box.scrollTop = box.scrollHeight;
+        }
+
+        function setStatus(t) { $('ia-status').innerText = t || ''; }
+
+        function atualizarUI() {
+            $('ia-mic').classList.toggle('ia-mic-on', ouvindo);
+            $('ia-confirm-bar').classList.toggle('hidden', !pendente);
+        }
+
+        function pararTudo() {
+            token++;
+            clearTimeout(timerFala);
+            try { speechSynthesis.cancel(); } catch (e) {}
+            if (rec) {
+                try { rec.onend = null; rec.onresult = null; rec.onerror = null; rec.abort(); } catch (e) {}
+                rec = null;
+            }
+            ouvindo = false;
+            atualizarUI();
+        }
+
+        function falar(texto, depois) {
+            addMsg('ia', texto);
+            pararTudo();
+            const meu = ++token;
+            let feito = false;
+            const fim = () => {
+                if (feito || meu !== token) return;
+                feito = true;
+                clearTimeout(timerFala);
+                setStatus('');
+                if (depois) depois();
+            };
+            if (!('speechSynthesis' in window)) { fim(); return; }
+            try {
+                const u = new SpeechSynthesisUtterance(texto);
+                u.lang = 'pt-BR';
+                u.rate = 1.05;
+                const v = speechSynthesis.getVoices().find(x => x.lang && x.lang.toLowerCase().startsWith('pt-br'));
+                if (v) u.voice = v;
+                u.onend = fim;
+                u.onerror = fim;
+                setStatus('🔊 Falando...');
+                speechSynthesis.speak(u);
+                timerFala = setTimeout(fim, texto.length * 120 + 4000);
+            } catch (e) { fim(); }
+        }
+
+        function ouvir() {
+            if (!aberto) return;
+            if (!chave) { setStatus('Cadastre a chave do Gemini no botão 🔑.'); return; }
+            if (!SR) { setStatus('Voz não suportada neste navegador. Use o campo de texto.'); return; }
+            pararTudo();
+            const meu = token;
+            let final = '', interim = '', erro = false;
+            const r = new SR();
+            rec = r;
+            r.lang = 'pt-BR';
+            r.interimResults = true;
+            r.continuous = false;
+            r.maxAlternatives = 1;
+            r.onstart = () => { ouvindo = true; setStatus('🎙️ Ouvindo...'); atualizarUI(); };
+            r.onresult = e => {
+                interim = '';
+                for (let i = e.resultIndex; i < e.results.length; i++) {
+                    const t = e.results[i][0].transcript;
+                    if (e.results[i].isFinal) final += t + ' '; else interim += t;
+                }
+                setStatus('🎙️ ' + (final + interim).trim());
+            };
+            r.onerror = e => {
+                if (meu !== token) return;
+                erro = true;
+                if (e.error === 'not-allowed' || e.error === 'service-not-allowed') setStatus('Permissão do microfone negada.');
+                else if (e.error === 'no-speech') setStatus('Não ouvi nada. Toque no 🎙️ para falar.');
+                else if (e.error !== 'aborted') setStatus('Erro no microfone (' + e.error + '). Toque no 🎙️.');
+            };
+            r.onend = () => {
+                if (meu !== token) return;
+                ouvindo = false;
+                rec = null;
+                atualizarUI();
+                const t = (final.trim() || interim.trim());
+                if (t) processar(t);
+                else if (!erro) setStatus('Toque no 🎙️ para falar.');
+            };
+            try { r.start(); } catch (e) { setStatus('Não consegui abrir o microfone.'); }
+        }
+
+        function montarContexto() {
+            const movs = {};
+            historicoCompleto.forEach(h => { (movs[h.clienteId] = movs[h.clienteId] || []).push(h); });
+            const d = s => s ? new Date(s.seconds * 1000).toLocaleDateString('pt-BR') : 'agora';
+            const totalReceber = clientes.reduce((a, c) => a + (c.saldo || 0), 0);
+            const linhas = clientes.map(c => {
+                const m = (movs[c.id] || []).slice(0, 6).map(h => h.tipo === 'venda'
+                    ? `${d(h.data)} venda ${h.qtd} band R$${(h.valor || 0).toFixed(2)}${h.pagoNaHora ? ' (paga na hora)' : ' (pendura)'}`
+                    : `${d(h.data)} pagamento R$${(h.valor || 0).toFixed(2)}`).join('; ');
+                return `id=${c.id} | ${c.nome} | saldo R$${(c.saldo || 0).toFixed(2)} | última compra: ${c.ultimaCompra ? d(c.ultimaCompra) : 'nunca'} | total comprado R$${(c.totalComprado || 0).toFixed(2)} | últimos movimentos: ${m || 'nenhum'}`;
+            });
+            return `Total a receber de todos os clientes: R$${totalReceber.toFixed(2)}\n` + linhas.join('\n');
+        }
+
+        function montarSistema() {
+            return `Você é o assistente de voz do app "Priscila Esfihas" (controle de esfihas vendidas fiado). Responda SEMPRE com JSON puro, sem markdown.
+Preço: R$ 25,00 por bandeja (5 esfihas). Hoje é ${new Date().toLocaleDateString('pt-BR')}.
+
+Formato da resposta:
+{"fala":"texto curto para ser falado","acao":null,"cancelar":false,"aguardarResposta":false}
+Quando for uma ação, "acao" é {"tipo":"venda_pendura"|"venda_avista"|"pagamento","clienteId":"id exato da lista","qtd":inteiro,"valor":número}. Use "qtd" só em venda e "valor" só em pagamento.
+
+Regras:
+- Perguntas (saldo, última compra, histórico, totais): responda em "fala" usando somente os dados abaixo, em frase curta e natural, dizendo valores como "25 reais". acao=null.
+- Lançar pendura/fiado = venda_pendura. "Pago na hora"/"à vista" = venda_avista. Baixa/pagamento/recebi = pagamento. Se não disserem a quantidade de bandejas em uma venda, pergunte.
+- Identifique o cliente pelo nome aproximado (a voz pode errar a grafia). Se mais de um servir ou nenhum servir, acao=null, pergunte qual e use aguardarResposta=true. Se faltar quantidade ou valor, pergunte com aguardarResposta=true.
+- "Quitar tudo" ou "pagou tudo" = pagamento com valor igual ao saldo do cliente.
+- Para ações, deixe "fala" vazia: o app monta a pergunta de confirmação. Nunca diga que já lançou algo.
+- Se houver AÇÃO PENDENTE e o usuário corrigir (outro valor, quantidade, tipo ou cliente), devolva a ação corrigida COMPLETA. Se ele desistir, cancelar=true e acao=null.
+- Fora do assunto: diga que só ajuda com clientes, saldos e lançamentos.
+
+AÇÃO PENDENTE: ${pendente ? JSON.stringify(pendente) : 'nenhuma'}
+
+DADOS DOS CLIENTES:
+${montarContexto()}`;
+        }
+
+        async function perguntarGemini(texto) {
+            setStatus('🧠 Pensando...');
+            conversa.push({ role: 'user', parts: [{ text: texto }] });
+            const meu = token;
+            try {
+                const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${IA_MODELO}:generateContent`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': chave },
+                    body: JSON.stringify({
+                        systemInstruction: { parts: [{ text: montarSistema() }] },
+                        contents: conversa.slice(-8),
+                        generationConfig: { temperature: 0.1, responseMimeType: 'application/json', thinkingConfig: { thinkingBudget: 0 } }
+                    })
+                });
+                if (!resp.ok) {
+                    conversa.pop();
+                    if (!aberto) return;
+                    if (resp.status === 400 || resp.status === 403) return falar('A chave do Gemini parece inválida. Toque no botão da chave para trocar.');
+                    if (resp.status === 429) return falar('O limite de uso do Gemini foi atingido. Tente de novo em instantes.');
+                    return falar('Não consegui falar com a IA agora. Tente novamente.');
+                }
+                const data = await resp.json();
+                let txt = ((data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts) || []).map(p => p.text || '').join('').trim();
+                txt = txt.replace(/^```json/i, '').replace(/^```/, '').replace(/```$/, '').trim();
+                let r;
+                try { r = JSON.parse(txt); } catch (e) { r = { fala: txt, acao: null }; }
+                conversa.push({ role: 'model', parts: [{ text: JSON.stringify(r) }] });
+                if (!aberto || meu !== token) return;
+                tratar(r);
+            } catch (e) {
+                console.error('Erro IA:', e);
+                conversa.pop();
+                if (aberto) falar('Sem conexão com a IA. Confira a internet e tente de novo.');
+            }
+        }
+
+        function tratar(r) {
+            if (r.cancelar) {
+                pendente = null;
+                atualizarUI();
+                return falar(r.fala || 'Cancelado. Nada foi lançado.');
+            }
+            if (r.acao) return prepararAcao(r.acao);
+            falar(r.fala || 'Não entendi, pode repetir?', (r.aguardarResposta || pendente) ? ouvir : null);
+        }
+
+        function prepararAcao(a) {
+            const c = clientes.find(x => x.id === a.clienteId);
+            const tipo = a.tipo;
+            const qtd = parseInt(a.qtd);
+            const valor = Math.round(parseFloat(a.valor) * 100) / 100;
+            const tipoOk = ['venda_pendura', 'venda_avista', 'pagamento'].includes(tipo);
+            const dadoOk = tipo === 'pagamento' ? valor > 0 : qtd > 0;
+            if (!c || !tipoOk || !dadoOk) {
+                return falar('Não consegui entender o pedido direito. Pode repetir?', ouvir);
+            }
+            pendente = tipo === 'pagamento' ? { tipo, clienteId: c.id, valor } : { tipo, clienteId: c.id, qtd };
+            atualizarUI();
+
+            const nome = tc(c.nome);
+            const saldo = c.saldo || 0;
+            let aviso = '', pergunta;
+            if (tipo === 'pagamento') {
+                if (valor > saldo + 0.009) aviso = `Atenção: o saldo atual é ${fmt(saldo)}. `;
+                pergunta = `Confirma baixa de ${fmt(valor)} para ${nome}?`;
+            } else {
+                const total = qtd * PRECO_BANDEJA;
+                const pendura = tipo === 'venda_pendura';
+                if (pendura && saldo + total >= 100) aviso = `Atenção: o saldo passará a ${fmt(saldo + total)}. `;
+                pergunta = `Confirma ${qtd} bandeja${qtd > 1 ? 's' : ''}, ${fmt(total)}, ${pendura ? 'na pendura' : 'paga na hora'} para ${nome}?`;
+            }
+            falar(aviso + pergunta, ouvir);
+        }
+
+        async function lancarPagamento(c, valor) {
+            const batch = db.batch();
+            const novoSaldo = Math.round(Math.max(0, (c.saldo || 0) - valor) * 100) / 100;
+            batch.update(db.collection('clientes').doc(c.id), { saldo: novoSaldo });
+            batch.set(db.collection('vendas').doc(), {
+                clienteId: c.id,
+                clienteNome: c.nome,
+                valor: valor,
+                data: firebase.firestore.FieldValue.serverTimestamp(),
+                tipo: 'pagamento'
+            });
+            await batch.commit();
+            return `Pronto. Baixa de ${fmt(valor)} registrada para ${tc(c.nome)}. Novo saldo: ${fmt(novoSaldo)}.`;
+        }
+
+        async function lancarVenda(c, qtd, avista) {
+            const hojeStr = new Date().toLocaleDateString('pt-BR');
+            if (controleProducaoDia.data !== hojeStr) {
+                controleProducaoDia.data = hojeStr;
+                controleProducaoDia.saldoBandejas = 0;
+            }
+            let saldoBand = controleProducaoDia.saldoBandejas;
+            let massasABater = 0;
+            if (saldoBand < qtd) {
+                massasABater = Math.ceil((qtd - saldoBand) / 4);
+                saldoBand += massasABater * 4;
+            }
+            saldoBand -= qtd;
+
+            const total = qtd * PRECO_BANDEJA;
+            const batch = db.batch();
+            const acrescimoSaldo = avista ? 0 : total;
+
+            batch.update(db.collection('clientes').doc(c.id), {
+                saldo: (c.saldo || 0) + acrescimoSaldo,
+                totalComprado: (c.totalComprado || 0) + total,
+                ultimaCompra: firebase.firestore.FieldValue.serverTimestamp()
+            });
+            batch.set(db.collection('vendas').doc(), {
+                clienteId: c.id,
+                clienteNome: c.nome,
+                qtd,
+                valor: total,
+                data: firebase.firestore.FieldValue.serverTimestamp(),
+                tipo: 'venda',
+                pagoNaHora: avista,
+                massasProduzidas: massasABater
+            });
+            if (avista) {
+                batch.set(db.collection('vendas').doc(), {
+                    clienteId: c.id,
+                    clienteNome: c.nome,
+                    valor: total,
+                    data: firebase.firestore.FieldValue.serverTimestamp(),
+                    tipo: 'pagamento',
+                    origemAvista: true
+                });
+            }
+            if (massasABater > 0) {
+                Object.keys(receitaProporcao).forEach(key => {
+                    if (estoqueInsumos[key]) {
+                        const gasto = receitaProporcao[key] * massasABater;
+                        const atual = estoqueInsumos[key].estoqueAtual || 0;
+                        batch.update(db.collection('estoque').doc(key), { estoqueAtual: Math.max(0, atual - gasto) });
+                    }
+                });
+            }
+            await batch.commit();
+
+            controleProducaoDia.saldoBandejas = saldoBand;
+            localStorage.setItem('controleProducaoDia', JSON.stringify(controleProducaoDia));
+            const elSaldo = $('saldo-bandejas-display');
+            if (elSaldo) elSaldo.innerText = saldoBand;
+
+            const novoSaldo = (c.saldo || 0) + acrescimoSaldo;
+            return `Pronto. ${qtd} bandeja${qtd > 1 ? 's' : ''} ${avista ? 'paga na hora' : 'lançada na pendura'} para ${tc(c.nome)}, total ${fmt(total)}. Saldo atual: ${fmt(novoSaldo)}.`;
+        }
+
+        async function executar() {
+            if (!pendente || executando) return;
+            executando = true;
+            const p = pendente;
+            pendente = null;
+            pararTudo();
+            try {
+                const c = clientes.find(x => x.id === p.clienteId);
+                if (!c) throw new Error('cliente não encontrado');
+                const msg = p.tipo === 'pagamento'
+                    ? await lancarPagamento(c, p.valor)
+                    : await lancarVenda(c, p.qtd, p.tipo === 'venda_avista');
+                showToast('Lançamento registrado pela IA!', 'success');
+                falar(msg);
+            } catch (e) {
+                console.error('Erro ao executar ação IA:', e);
+                falar('Deu erro ao gravar. Confira no app se o lançamento foi registrado.');
+            } finally {
+                executando = false;
+            }
+        }
+
+        function cancelarPendente() {
+            pararTudo();
+            pendente = null;
+            atualizarUI();
+            falar('Tudo bem, cancelei. Nada foi lançado.');
+        }
+
+        async function processar(texto) {
+            addMsg('user', texto);
+            if (pendente) {
+                const n = norm(texto);
+                const pal = n.split(' ');
+                const sim = ['sim', 'confirma', 'confirmo', 'pode', 'isso', 'certo', 'ok', 'okay', 'positivo', 'manda', 'correto', 'exato', 'claro'];
+                const nao = ['nao', 'cancela', 'cancelar', 'esquece', 'deixa', 'deixa pra la', 'para', 'pare', 'nao quero'];
+                if (!/\d/.test(n) && pal.length <= 4 && sim.includes(pal[0]) && !pal.includes('mas') && !pal.includes('nao')) return executar();
+                if (nao.includes(n)) return cancelarPendente();
+            }
+            await perguntarGemini(texto);
+        }
+
+        function pedirChave() {
+            const v = window.prompt('Cole sua chave da API do Gemini (fica salva só neste celular):', chave);
+            if (v !== null) {
+                chave = v.trim();
+                if (chave) localStorage.setItem(IA_KEY_STORAGE, chave);
+                else localStorage.removeItem(IA_KEY_STORAGE);
+            }
+            return !!chave;
+        }
+
+        function abrir() {
+            if (!chave && !pedirChave()) return;
+            aberto = true;
+            pendente = null;
+            conversa = [];
+            $('ia-msgs').innerHTML = '';
+            atualizarUI();
+            $('ia-overlay').classList.remove('hidden');
+            addMsg('ia', 'Oi! Pergunte saldos e datas, ou peça para lançar pendura e dar baixa. Eu sempre confirmo antes de gravar.');
+            ouvir();
+        }
+
+        function fechar() {
+            pararTudo();
+            aberto = false;
+            pendente = null;
+            conversa = [];
+            setStatus('');
+            $('ia-overlay').classList.add('hidden');
+        }
+
+        function enviarTexto() {
+            const input = $('ia-texto');
+            const t = input.value.trim();
+            if (!t) return;
+            input.value = '';
+            pararTudo();
+            processar(t);
+        }
+
+        $('ia-fab').addEventListener('click', abrir);
+        $('ia-btn-fechar').addEventListener('click', fechar);
+        $('ia-btn-chave').addEventListener('click', () => { pararTudo(); pedirChave(); });
+        $('ia-btn-confirmar').addEventListener('click', executar);
+        $('ia-btn-cancelar').addEventListener('click', cancelarPendente);
+        $('ia-enviar').addEventListener('click', enviarTexto);
+        $('ia-texto').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); enviarTexto(); } });
+        $('ia-mic').addEventListener('click', () => {
+            if (ouvindo) { pararTudo(); setStatus('Toque no 🎙️ para falar.'); }
+            else ouvir();
+        });
+    })();
+    </script>
 </body>
-</html> 
+</html>
